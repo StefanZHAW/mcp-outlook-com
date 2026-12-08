@@ -13,8 +13,6 @@ py -3.12 -m venv "$env:USERPROFILE\.mcp\outlook\.venv"
 & "$env:USERPROFILE\.mcp\outlook\.venv\Scripts\python.exe" -m pip install https://github.com/StefanZHAW/mcp-outlook-com/releases/download/v<version>/mcp_outlook_com-<version>-py3-none-any.whl
 ```
 
-Alternatively, [uv](https://docs.astral.sh/uv/) can start the server with `uvx` directly from the wheel, without a dedicated virtual environment (see the example under [Configuration](#configuration)). uv creates the environment on first start and takes it from its cache afterwards.
-
 A push to `main` does not change anything on installed machines. New versions only arrive there with a release and a reinstallation.
 
 Start the server with `mcp-outlook-com.exe` from the virtual environment or with `python -m mcp_outlook_com`.
@@ -138,23 +136,6 @@ Example entry in `claude_desktop_config.json` (adjust the path to your installat
         "ENABLED_TOOLS": "search_mails,get_mail,get_conversation,get_attachment,list_events,get_event",
         "OUTLOOK_MCP_AUDIT_LOG": "C:\\Users\\<user>\\.mcp\\outlook\\audit.jsonl"
       }
-    }
-  }
-}
-```
-
-With `uvx` instead of a dedicated installation (`uvx` must be on the `PATH`, otherwise specify the full path; the version is part of the wheel URL):
-
-```json
-{
-  "mcpServers": {
-    "outlook": {
-      "command": "uvx",
-      "args": [
-        "--python", "3.12",
-        "--from", "https://github.com/StefanZHAW/mcp-outlook-com/releases/download/v<version>/mcp_outlook_com-<version>-py3-none-any.whl",
-        "mcp-outlook-com"
-      ]
     }
   }
 }
