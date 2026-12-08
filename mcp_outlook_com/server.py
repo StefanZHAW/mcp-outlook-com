@@ -23,6 +23,7 @@ import asyncio
 import email
 import html
 import io
+import json
 import locale
 import logging
 import math
@@ -3233,10 +3234,146 @@ def _get_attachment_impl(entry_id, store_id, index, name, offset, max_chars,
 
 
 # ============================================================
+# Audit-Log
+# Pro Werkzeugaufruf eine JSON-Zeile auf stderr und optional in die
+# Datei aus OUTLOOK_MCP_AUDIT_LOG. Protokolliert werden nur
+# Parameternamen und unkritische Werte: Zahlen, Ja/Nein, Datumsangaben
+# und bei Listen (Empfänger, Anhänge) nur die Anzahl. Texte wie Betreff,
+# Inhalt, Suchbegriffe, Pfade, Adressen oder IDs erscheinen nie.
+# ============================================================
+
+audit_log = logging.getLogger("outlook-mcp.audit")
+# Eigenes Level, damit Einträge unabhängig von der Root-Konfiguration entstehen.
+audit_log.setLevel(logging.INFO)
+
+# Parameter, deren Wert ein Datum oder eine Uhrzeit ist.
+AUDIT_DATE_PARAMS = {
+    "start_date", "end_date", "date_from", "date_to", "start", "end",
+    "follow_up_due", "deferred_delivery", "expires", "recurrence_end_date",
+    "day_start", "day_end",
+}
+AUDIT_DATE_VALUE = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]\d{1,2}:\d{2}(:\d{2})?)?$|^\d{1,2}:\d{2}$")
+AUDIT_HIDDEN = "<gesetzt>"
+AUDIT_EMPTY = "<leer>"
+
+
+def _audit_value(name: str, value: Any) -> Any:
+    """Wert für das Audit-Log: unkritische Werte direkt, sonst nur ein
+    Platzhalter. Listen (z. B. Empfänger, Anhänge) nur als Anzahl."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, (list, tuple, set)):
+        return {"anzahl": len(value)}
+    if isinstance(value, str):
+        if not value.strip():
+            return AUDIT_EMPTY
+        if name in AUDIT_DATE_PARAMS and AUDIT_DATE_VALUE.match(value.strip()):
+            return value.strip()
+    return AUDIT_HIDDEN
+
+
+def _audit_params(arguments: dict[str, Any] | None) -> dict[str, Any]:
+    return {name: _audit_value(name, value)
+            for name, value in sorted((arguments or {}).items())}
+
+
+def _audit_record(tool: str, arguments: dict[str, Any] | None, result: str,
+                  elapsed_ms: int) -> str:
+    return json.dumps({
+        "zeit": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "werkzeug": tool,
+        "parameter": _audit_params(arguments),
+        "ergebnis": result,
+        "laufzeit_ms": elapsed_ms,
+    }, ensure_ascii=False)
+
+
+def setup_audit_log(path: str | None = None) -> None:
+    """Schreibt das Audit-Log zusätzlich in eine Datei, wenn
+    OUTLOOK_MCP_AUDIT_LOG (oder path) einen Pfad enthält."""
+    path = (path if path is not None
+            else os.environ.get("OUTLOOK_MCP_AUDIT_LOG", "")).strip().strip('"')
+    if not path:
+        return
+    path = os.path.abspath(os.path.expandvars(os.path.expanduser(path)))
+    for handler in audit_log.handlers:
+        if getattr(handler, "baseFilename", None) == path:
+            return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        handler = logging.FileHandler(path, encoding="utf-8")
+    except OSError as exc:
+        log.warning("Audit-Log-Datei %s kann nicht geöffnet werden: %s", path, exc)
+        return
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    audit_log.addHandler(handler)
+    log.info("Audit-Log zusätzlich in %s", path)
+
+
+class _AuditedFastMCP(FastMCP):
+    """FastMCP, das jeden Werkzeugaufruf im Audit-Log festhält."""
+
+    async def call_tool(self, name, arguments, *args, **kwargs):
+        started = time.perf_counter()
+        result = "ok"
+        try:
+            return await super().call_tool(name, arguments, *args, **kwargs)
+        except Exception as exc:
+            # Nur die Fehlerart, die Meldung kann Inhalte enthalten.
+            result = f"fehler: {type(exc).__name__}"
+            raise
+        finally:
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+            try:
+                audit_log.info("%s",
+                               _audit_record(name, arguments, result, elapsed_ms))
+            except Exception:  # Das Audit-Log darf keinen Aufruf scheitern lassen.
+                log.exception("Audit-Log konnte nicht geschrieben werden")
+
+
+# ============================================================
+# Werkzeugauswahl (ENABLED_TOOLS)
+# ============================================================
+
+def _parse_tool_list(value: str | None) -> list[str]:
+    return [name.strip() for name in (value or "").split(",") if name.strip()]
+
+
+def apply_enabled_tools(server: FastMCP, value: str | None = None) -> list[str]:
+    """Lässt nur die Werkzeuge aus ENABLED_TOOLS (kommagetrennt) registriert.
+    Leer oder nicht gesetzt: alle Werkzeuge bleiben. Unbekannte Namen werden
+    als Warnung protokolliert. Liefert die Namen der aktiven Werkzeuge."""
+    if value is None:
+        value = os.environ.get("ENABLED_TOOLS", "")
+    wanted = _parse_tool_list(value)
+    available = [tool.name for tool in server._tool_manager.list_tools()]
+    if not wanted:
+        return available
+    for name in wanted:
+        if name not in available:
+            log.warning("ENABLED_TOOLS: unbekanntes Werkzeug '%s' wird ignoriert", name)
+    for name in available:
+        if name not in wanted:
+            remove = getattr(server, "remove_tool", None)
+            if remove is not None:
+                remove(name)
+            else:  # ältere mcp-Versionen ohne remove_tool
+                server._tool_manager._tools.pop(name, None)
+    active = [tool.name for tool in server._tool_manager.list_tools()]
+    log.info("ENABLED_TOOLS: %d von %d Werkzeugen aktiv: %s",
+             len(active), len(available), ", ".join(active) or "keine")
+    return active
+
+
+# ============================================================
 # MCP-Werkzeuge
 # ============================================================
 
-mcp = FastMCP(
+mcp = _AuditedFastMCP(
     "outlook",
     instructions=(
         "Lesender Zugriff auf E-Mails und Kalender im klassischen Outlook, "
@@ -3820,6 +3957,8 @@ def main() -> None:
         log.warning("Systemgebietsschema konnte nicht gesetzt werden")
     log.info("Outlook MCP Server %s startet (lesend, Entwürfe ohne Senden)",
              __version__)
+    setup_audit_log()
+    apply_enabled_tools(mcp)
     mcp.run()
 
 

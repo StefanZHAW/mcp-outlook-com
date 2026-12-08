@@ -13,8 +13,6 @@ py -3.12 -m venv "$env:USERPROFILE\.mcp\outlook\.venv"
 & "$env:USERPROFILE\.mcp\outlook\.venv\Scripts\python.exe" -m pip install https://github.com/StefanZHAW/mcp-outlook-com/releases/download/v<version>/mcp_outlook_com-<version>-py3-none-any.whl
 ```
 
-Alternatively, [uv](https://docs.astral.sh/uv/) can start the server with `uvx` directly from the wheel, without a dedicated virtual environment (see the example under [Configuration](#configuration)). uv creates the environment on first start and takes it from its cache afterwards.
-
 A push to `main` does not change anything on installed machines. New versions only arrive there with a release and a reinstallation.
 
 Start the server with `mcp-outlook-com.exe` from the virtual environment or with `python -m mcp_outlook_com`.
@@ -121,8 +119,10 @@ Via environment variables in the `env` section of the entry in `claude_desktop_c
 | `OUTLOOK_MCP_ROOM_LIST` | empty | Name of the Exchange address list with all rooms, empty = "All Rooms" or a translation of it |
 | `OUTLOOK_MCP_ROOM_CACHE_SECONDS` | 3600 | How long the room list is cached |
 | `OUTLOOK_MCP_MAX_ROOM_AVAILABILITY` | 40 | Maximum number of rooms whose availability `list_rooms` checks |
+| `ENABLED_TOOLS` | empty | Comma-separated list of the tools to offer, empty = all tools (see [Tool selection](#tool-selection)) |
+| `OUTLOOK_MCP_AUDIT_LOG` | empty | Path of a file the audit log is also written to, empty = stderr only (see [Audit log](#audit-log)) |
 
-Example entry in `claude_desktop_config.json` (adjust the path to your installation):
+Example entry in `claude_desktop_config.json` (adjust the path to your installation; `ENABLED_TOOLS` and `OUTLOOK_MCP_AUDIT_LOG` are optional):
 
 ```json
 {
@@ -132,31 +132,42 @@ Example entry in `claude_desktop_config.json` (adjust the path to your installat
       "env": {
         "PYTHONUTF8": "1",
         "OUTLOOK_MCP_MAX_RESULTS": "50",
-        "OUTLOOK_MCP_MAX_BODY_CHARS": "20000"
+        "OUTLOOK_MCP_MAX_BODY_CHARS": "20000",
+        "ENABLED_TOOLS": "search_mails,get_mail,get_conversation,get_attachment,list_events,get_event",
+        "OUTLOOK_MCP_AUDIT_LOG": "C:\\Users\\<user>\\.mcp\\outlook\\audit.jsonl"
       }
     }
   }
 }
 ```
 
-With `uvx` instead of a dedicated installation (`uvx` must be on the `PATH`, otherwise specify the full path; the version is part of the wheel URL):
+After a change, quit Claude Desktop completely and restart it.
 
-```json
-{
-  "mcpServers": {
-    "outlook": {
-      "command": "uvx",
-      "args": [
-        "--python", "3.12",
-        "--from", "https://github.com/StefanZHAW/mcp-outlook-com/releases/download/v<version>/mcp_outlook_com-<version>-py3-none-any.whl",
-        "mcp-outlook-com"
-      ]
-    }
-  }
-}
+### Tool selection
+
+`ENABLED_TOOLS` works like the variable of the same name in mcp-atlassian: a comma-separated allowlist of tool names (spaces around the names are ignored, names are case-sensitive). If it is set, only these tools are registered; all others are removed at startup and can neither be listed nor called. If it is empty or not set, all tools are available as before. Unknown names are logged as a warning at startup and ignored; the startup log also lists the active tools. The server instructions sent to Claude still mention all tools.
+
+Example for read-only access without drafts and meeting invitations:
+
+```text
+ENABLED_TOOLS=list_folders,search_mails,get_mail,get_conversation,get_attachment,list_calendars,list_events,get_event,get_free_busy,find_meeting_times,list_open_invitations,list_rooms
 ```
 
-After a change, quit Claude Desktop completely and restart it.
+### Audit log
+
+Every tool call writes one JSON line to stderr (in Claude Desktop: `%APPDATA%\Claude\logs\mcp-server-outlook.log`) and, if `OUTLOOK_MCP_AUDIT_LOG` contains a path, also to that file (JSON Lines, UTF-8, appended; the folder is created if necessary).
+
+```json
+{"zeit": "2026-12-08T14:05:12+01:00", "werkzeug": "create_draft", "parameter": {"attachments": {"anzahl": 1}, "body": "<gesetzt>", "open_in_outlook": true, "subject": "<gesetzt>", "to": {"anzahl": 2}}, "ergebnis": "ok", "laufzeit_ms": 840}
+```
+
+Only the names of the parameters passed are logged, together with non-sensitive values:
+
+- numbers (e.g. `limit`, `duration_minutes`) and yes/no values
+- dates and times in the documented format (e.g. `start_date`, `start`, `day_start`); other text in these parameters is hidden
+- lists such as recipients (`to`, `cc`, `bcc`, `emails`, `required`, `optional`, `rooms`) and attachments only as a count
+
+All other text, i.e. subject, body, search terms, e-mail addresses, file paths, folder names and IDs, is replaced by `<gesetzt>` (or `<leer>` if empty). Errors are logged with their type only, not with the message. Calls of tools that are not enabled are logged as well.
 
 ## Requirements
 
@@ -176,7 +187,14 @@ uv pip install -e .
 
 The code is in `mcp_outlook_com/server.py`. Dependencies are listed in `pyproject.toml` (`dependencies`); the package brings them along on installation. `mcp` stays limited to 1.x, since version 2 may change the API.
 
-On every push to `main` and every pull request, the `CI` workflow builds the wheel and checks on Windows that it can be installed and imported.
+Run the tests (they do not need Outlook):
+
+```powershell
+uv pip install -e . pytest
+.venv\Scripts\python.exe -m pytest tests
+```
+
+On every push to `main` and every pull request, the `CI` workflow builds the wheel, checks on Windows that it can be installed and imported, and runs the tests against the installed wheel.
 
 ## Releases
 

@@ -1,7 +1,8 @@
 name: CI
 
-# Baut das Paket und prüft unter Windows, dass es sich installieren und
-# importieren lässt. Outlook selbst ist auf dem Runner nicht vorhanden.
+# Baut das Paket, prüft unter Windows, dass es sich installieren und
+# importieren lässt, und führt die Tests gegen das installierte Wheel aus.
+# Outlook selbst ist auf dem Runner nicht vorhanden.
 
 on:
   pull_request:
@@ -38,6 +39,12 @@ jobs:
           uv pip install --python test-venv dist/*.whl
           test-venv/Scripts/python.exe -c "import mcp_outlook_com, mcp_outlook_com.server as s; print('Import OK', mcp_outlook_com.__version__, s.mcp.name)"
           test -f test-venv/Scripts/mcp-outlook-com.exe
+
+      - name: Tests
+        shell: bash
+        run: |
+          uv pip install --python test-venv pytest
+          test-venv/Scripts/python.exe -m pytest tests -v
 
       - name: Upload wheel
         uses: actions/upload-artifact@v4
